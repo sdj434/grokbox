@@ -3,10 +3,10 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
-    paths:
-      - 'android/**'
-      - '.github/workflows/android.yml'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -32,10 +32,10 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Build release APK (debug-signed)
+      - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Upload APKs
+      - name: Upload APKs to Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: GrokBox-APK
@@ -43,3 +43,14 @@ jobs:
             android/app/build/outputs/apk/debug/*.apk
             android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish to Releases
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: "GrokBox build ${{ github.run_number }}"
+          body: "自动构建 ${{ github.sha }}"
+          files: android/app/build/outputs/apk/release/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
