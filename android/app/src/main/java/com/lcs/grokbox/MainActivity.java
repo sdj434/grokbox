@@ -142,6 +142,14 @@ public class MainActivity extends Activity {
             }, "grokbox-net").start();
         }
 
+        /** 列出接口的可用模型（GET {base}/models），结果通过 __gbModels 回传 JSON 数组 */
+        @JavascriptInterface
+        public void listModels(final String base, final String key) {
+            new Thread(new Runnable() {
+                @Override public void run() { doListModels(base, key); }
+            }, "grokbox-models").start();
+        }
+
         /** 网页模式：在内置浏览器里打开官方页面 */
         @JavascriptInterface
         public void openWeb(final String url) {
@@ -225,6 +233,13 @@ public class MainActivity extends Activity {
                     msgs.put(new JSONObject().put("role", role).put("content", content));
                 }
             }
+            // 续写起点：以 assistant 角色预填，模型会直接接着往下写，
+            // 从而跳过「要不要拒绝」这一步判断。
+            String prefill = req.optString("prefill", "");
+            if (prefill != null && prefill.trim().length() > 0) {
+                msgs.put(new JSONObject().put("role", "assistant").put("content", prefill));
+            }
+
             body.put("messages", msgs);
 
             URL url = new URL(base + "/chat/completions");
@@ -262,9 +277,12 @@ public class MainActivity extends Activity {
                 String content = "";
                 try {
                     JSONObject j = new JSONObject(all);
-                    content = j.getJSONArray("choices").getJSONObject(0)
-                            .getJSONObject("message").optString("content", "");
+                    JSONObject msg = j.getJSONArray("choices").getJSONObject(0).optJSONObject("message");
+                    if (msg != null && msg.has("content") && !msg.isNull("content")) {
+                        content = msg.optString("content", "");
+                    }
                 } catch (Throwable ignored) { }
+                if (content == null || "null".equals(content)) content = "";
                 if (content.length() == 0) {
                     call("__gbError", "空响应：检查模型名 / 额度 / 接口地址");
                     return;
@@ -289,8 +307,16 @@ public class MainActivity extends Activity {
                     if (ch == null || ch.length() == 0) continue;
                     JSONObject delta = ch.getJSONObject(0).optJSONObject("delta");
                     if (delta == null) continue;
-                    String piece = delta.optString("content", "");
-                    if (piece.length() > 0) call("__gbDelta", piece);
+                    // 注意：content 可能是 JSON null，optString 在这种情况会返回字符串 "null"，
+                    // 必须先判断 isNull，否则聊天开头会冒出一串 null。
+                    String piece = "";
+                    if (delta.has("content") && !delta.isNull("content")) {
+                        piece = delta.optString("content", "");
+                    }
+                    if (piece == null || "null".equals(piece)) piece = "";
+                    if (piece.length() > 0 && !"null".equals(piece.trim())) {
+                        call("__gbDelta", piece);
+                    }
                 } catch (Throwable ignored) {
                     // 心跳 / 注释 / 不完整行
                 }
@@ -306,6 +332,57 @@ public class MainActivity extends Activity {
         } finally {
             try { if (c != null) c.disconnect(); } catch (Throwable ignored) { }
             conn = null;
+        }
+    }
+
+    private void doListModels(String base, String key) {
+        HttpURLConnection c = null;
+        try {
+            String b = base == null ? "" : base.trim();
+            while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
+            URL url = new URL(b + "/models");
+
+            c = (HttpURLConnection) url.openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(25000);
+            String k = key == null ? "" : key.trim();
+            if (k.length() > 0) c.setRequestProperty("Authorization", "Bearer " + k);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "GrokBox/1.1 (Android)");
+
+            int code = c.getResponseCode();
+            String body = readAll(code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream());
+            if (code < 200 || code >= 300) {
+                if (body.length() > 400) body = body.substring(0, 400);
+                call("__gbModelsError", "HTTP " + code + " " + body);
+                return;
+            }
+
+            JSONObject j = new JSONObject(body);
+            JSONArray data = j.optJSONArray("data");
+            if (data == null) data = j.optJSONArray("models");
+            JSONArray ids = new JSONArray();
+            if (data != null) {
+                for (int i = 0; i < data.length(); i++) {
+                    Object o = data.opt(i);
+                    String id = "";
+                    if (o instanceof JSONObject) {
+                        JSONObject mo = (JSONObject) o;
+                        id = mo.optString("id", mo.optString("name", ""));
+                    } else if (o != null) {
+                        id = String.valueOf(o);
+                    }
+                    if (id != null && id.length() > 0) ids.put(id);
+                }
+            }
+            call("__gbModels", ids.toString());
+
+        } catch (Throwable t) {
+            String m = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+            call("__gbModelsError", m);
+        } finally {
+            try { if (c != null) c.disconnect(); } catch (Throwable ignored) { }
         }
     }
 
